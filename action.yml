@@ -1,0 +1,69 @@
+name: "WebSurgeon Audit"
+description: "Zero-dependency AI-readiness, SEO, and security audit for Pull Requests with instant auto-fix links."
+author: "WebSurgeon"
+
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  url:
+    description: "Target URL to audit (e.g., staging or preview deployment URL)"
+    required: true
+  currency:
+    description: "Currency for Revenue-at-Risk (INR or USD)"
+    required: false
+    default: "USD"
+  fail-on-critical:
+    description: "Fail the CI workflow if critical issues are found"
+    required: false
+    default: "true"
+
+outputs:
+  report-url:
+    description: "Link to the WebSurgeon auto-fix report"
+    value: ${{ steps.audit.outputs.report_url }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run WebSurgeon CLI Audit
+      id: audit
+      shell: bash
+      run: |
+        ARGS="--currency ${{ inputs.currency }} --json"
+        if [ "${{ inputs.fail-on-critical }}" = "true" ]; then
+          ARGS="$ARGS --ci --fail-on-critical"
+        fi
+        OUTPUT=$(npx --yes websurgeon-audit@1.0.2 "${{ inputs.url }}" $ARGS)
+        echo "$OUTPUT"
+        echo "report<<EOF" >> "$GITHUB_OUTPUT"
+        echo "$OUTPUT" >> "$GITHUB_OUTPUT"
+        echo "EOF" >> "$GITHUB_OUTPUT"
+        AUTO_FIX=$(echo "$OUTPUT" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.auto_fix_url || '')")
+        echo "report_url=$AUTO_FIX" >> "$GITHUB_OUTPUT"
+
+    - name: Comment Audit & ROI on PR
+      if: always() && github.event_name == 'pull_request'
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const raw = process.env.AUDIT_REPORT || "{}";
+          let data = {};
+          try { data = JSON.parse(raw); } catch {}
+          const body = [
+            `### 🩺 WebSurgeon Audit Report — \`${data.url || ""}\``,
+            `- **Score:** ${data.score ?? "N/A"}/100`,
+            `- **Monthly Revenue-at-Risk:** ${data.revenue_at_risk_monthly ?? "N/A"}`,
+            `- **Annual Recoverable (75%):** ${data.recoverable_annual ?? "N/A"} (${data.pro_roi_multiple ?? "0x"} Pro ROI)`,
+            data.issues?.length ? `- **Issues:** \`${data.issues.join("`, `")}\`` : "- **Issues:** None",
+            data.auto_fix_url ? `\n👉 [1-Click Auto-Fix in WebSurgeon](${data.auto_fix_url})` : "",
+          ].join("\n");
+          await github.rest.issues.createComment({
+            issue_number: context.issue.number,
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            body,
+          });
+      env:
+        AUDIT_REPORT: ${{ steps.audit.outputs.report }}
